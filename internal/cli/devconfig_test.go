@@ -32,6 +32,7 @@ func TestDevConfigMapBuildsEveryModule(t *testing.T) {
 	}
 	t.Setenv("ES_PASSWORD", "x")
 	t.Setenv("HA_TOKEN", "x")
+	t.Setenv("LLM_ROUTER_KEY", "x")
 
 	app, err := Build(path, false)
 	if err != nil {
@@ -39,5 +40,9 @@ func TestDevConfigMapBuildsEveryModule(t *testing.T) {
 	}
 	if len(app.Sources) == 0 || len(app.Sinks) == 0 || app.LLM == nil {
 		t.Errorf("modules built: %d sources, %d sinks, llm=%v", len(app.Sources), len(app.Sinks), app.LLM)
+	}
+	// dev goes through the homelab LLM router, not straight to the Mac mini
+	if app.LLM != nil && app.LLM.Name() != "openai-compatible" {
+		t.Errorf("dev llm = %s, want openai-compatible (LLM router)", app.LLM.Name())
 	}
 }

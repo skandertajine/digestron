@@ -153,7 +153,7 @@ analysed text, `http.response.status_code` through a numeric `range`:
 | Type | Notes |
 |---|---|
 | `ollama` | Native `/api/chat`: explicit `num_ctx` (the server default silently truncates long prompts), `think: false` by default (a reasoning model otherwise spends the whole budget on its trace and returns nothing), `keep_alive` to skip cold starts. Sampling (`temperature`, `top_p`, `presence_penalty`, `seed`) is sent only when set, so the Modelfile's chat-tuned values do not leak into a report; unknown keys fail the start. Each run records the digest and size of the weights the server actually ran (`llm.model_digest`, `llm.model_size`): a tag is an alias. |
-| `openai-compatible` | Any `/v1/chat/completions`: OpenAI, a [LiteLLM](https://github.com/BerriAI/litellm) proxy (→ 100+ providers), vLLM, LM Studio, Groq, Mistral. The max-tokens field name is configurable because implementations disagree. |
+| `openai-compatible` | Any `/v1/chat/completions`: OpenAI, a [LiteLLM](https://github.com/BerriAI/litellm) proxy (→ 100+ providers), vLLM, LM Studio, Groq, Mistral. The max-tokens field name is configurable because implementations disagree. The reply schema goes out as `response_format` `json_schema` (`json_schema: false` for a server that rejects it); `extra` merges provider keys into the body (behind LiteLLM, `num_ctx` reaches Ollama). |
 | `noop` | No LLM. The digest is the raw counters. Also available as `run -no-llm`. |
 
 When the LLM is down, the digest still goes out — raw counters beat silence.

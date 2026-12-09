@@ -32,6 +32,10 @@ type Config struct {
 	MaxTokensField string         `koanf:"max_tokens_field"`
 	Temperature    *float64       `koanf:"temperature"`
 	Extra          map[string]any `koanf:"extra"`
+	// JSONSchema sends the reply schema as response_format json_schema
+	// (OpenAI, LiteLLM, vLLM, Ollama behind LiteLLM). Off for a server that
+	// rejects it: the schema then reaches the model through the prompt only.
+	JSONSchema bool `koanf:"json_schema"`
 }
 
 type Client struct {
@@ -40,7 +44,7 @@ type Client struct {
 }
 
 func New(settings map[string]any) (digest.LLM, error) {
-	cfg := Config{MaxTokens: 512, MaxTokensField: "max_tokens"}
+	cfg := Config{MaxTokens: 512, MaxTokensField: "max_tokens", JSONSchema: true}
 	if err := config.DecodeSettings(settings, &cfg); err != nil {
 		return nil, err
 	}
@@ -81,6 +85,15 @@ func (c *Client) Complete(ctx context.Context, req digest.Request) (digest.Respo
 	payload[c.cfg.MaxTokensField] = c.cfg.MaxTokens
 	if c.cfg.Temperature != nil {
 		payload["temperature"] = *c.cfg.Temperature
+	}
+	if c.cfg.JSONSchema && len(req.Schema) > 0 {
+		payload["response_format"] = map[string]any{
+			"type": "json_schema",
+			"json_schema": map[string]any{
+				"name":   "digest",
+				"schema": req.Schema,
+			},
+		}
 	}
 	for k, v := range c.cfg.Extra {
 		payload[k] = v
