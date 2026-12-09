@@ -77,20 +77,29 @@ data:
               query: "group by (job, namespace, instance) (count_over_time((up == 0)[1h:1m]) >= 10)"
               severity: { warning: 1, critical: 10 }
 
+    # Routeur LLM du homelab (LiteLLM, ns llm-router) : modele qwen-mini =
+    # qwen3.5:4b de l'Ollama du Mac mini, sans reflexion. La cle virtuelle
+    # (alias digestron) identifie l'appelant dans les metriques du routeur.
+    # LiteLLM appelle /api/chat d'Ollama et y transmet num_ctx, seed et le
+    # schema (response_format) : verifie le 09/12, 12 578 tokens lus avec
+    # num_ctx 16384 contre 4 096 sans.
     llm:
-      type: ollama
+      type: openai-compatible
       timeout: 300s
       settings:
-        url: http://192.168.0.156:9401
-        model: qwen3.5:4b
-        num_ctx: 16384
-        keep_alive: -1m
+        url: http://llm-router.llm-router.svc.cluster.local:4000
+        api_key: ${LLM_ROUTER_KEY}
+        model: qwen-mini
+        # num_predict d'avant (defaut du client ollama)
+        max_tokens: 2048
         # echantillonnage pour un rapport factuel et rejouable, au lieu des
         # valeurs "chat" du modelfile (audit du 10/10 : temperature 1,
         # presence_penalty 1.5) ; top_p reste celui du modelfile
         temperature: 0.2
-        presence_penalty: 0
-        seed: 42
+        extra:
+          num_ctx: 16384
+          presence_penalty: 0
+          seed: 42
 
     sinks:
       - name: phone

@@ -125,3 +125,67 @@ func TestNewValidation(t *testing.T) {
 		t.Error("model is required")
 	}
 }
+
+func TestCompleteSendsSchema(t *testing.T) {
+	schema := json.RawMessage(`{"type":"object","properties":{"ip":{"type":"string"}}}`)
+	for _, tc := range []struct {
+		name     string
+		settings map[string]any
+		want     bool
+	}{
+		{"default", map[string]any{}, true},
+		{"disabled", map[string]any{"json_schema": false}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var got map[string]any
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, _ := io.ReadAll(r.Body)
+				_ = json.Unmarshal(body, &got)
+				_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{}"},"finish_reason":"stop"}]}`))
+			}))
+			defer srv.Close()
+
+			settings := map[string]any{"url": srv.URL, "model": "qwen-mini"}
+			for k, v := range tc.settings {
+				settings[k] = v
+			}
+			c, err := New(settings)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := c.Complete(context.Background(), digest.Request{System: "s", User: "u", Schema: schema}); err != nil {
+				t.Fatal(err)
+			}
+			rf, present := got["response_format"].(map[string]any)
+			if present != tc.want {
+				t.Fatalf("response_format present = %v, want %v (%v)", present, tc.want, got)
+			}
+			if !tc.want {
+				return
+			}
+			js, _ := rf["json_schema"].(map[string]any)
+			if rf["type"] != "json_schema" || js["name"] == "" {
+				t.Errorf("response_format = %v", rf)
+			}
+			if s, _ := js["schema"].(map[string]any); s["type"] != "object" {
+				t.Errorf("schema not forwarded as JSON: %v", js["schema"])
+			}
+		})
+	}
+
+	// No schema in the request: nothing to constrain.
+	var got map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(body, &got)
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"x"},"finish_reason":"stop"}]}`))
+	}))
+	defer srv.Close()
+	c, _ := New(map[string]any{"url": srv.URL, "model": "m"})
+	if _, err := c.Complete(context.Background(), digest.Request{System: "s", User: "u"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, present := got["response_format"]; present {
+		t.Errorf("response_format sent without a schema: %v", got)
+	}
+}

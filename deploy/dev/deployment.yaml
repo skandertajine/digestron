@@ -48,6 +48,12 @@ spec:
                 secretKeyRef:
                   name: ha-notify-token
                   key: token
+            # cle virtuelle du routeur LLM (alias digestron), posee a la main
+            - name: LLM_ROUTER_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: llm-router-client
+                  key: key
           readinessProbe:
             httpGet:
               path: /healthz
