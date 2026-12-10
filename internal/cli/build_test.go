@@ -16,6 +16,7 @@ import (
 	_ "github.com/skandertajine/digestron/internal/sink/webhook"
 	_ "github.com/skandertajine/digestron/internal/source/elasticsearch"
 	_ "github.com/skandertajine/digestron/internal/source/prometheus"
+	_ "github.com/skandertajine/digestron/internal/source/victorialogs"
 )
 
 // The example configuration must not only parse: every module in it must
@@ -31,11 +32,47 @@ func TestExampleConfigBuildsEveryModule(t *testing.T) {
 	if err != nil {
 		t.Fatalf("example config must build: %v", err)
 	}
-	if len(app.Sources) != 2 || len(app.Sinks) != 3 || app.LLM == nil {
+	if len(app.Sources) != 3 || len(app.Sinks) != 3 || app.LLM == nil {
 		t.Errorf("modules built: %d sources, %d sinks, llm=%v", len(app.Sources), len(app.Sinks), app.LLM)
 	}
 	if app.Runner == nil || app.Store == nil {
 		t.Error("runner and store must be wired")
+	}
+}
+
+// The production example: VictoriaLogs with every preset, the LLM router on
+// qwen4, serve mode. Built like the example so it never drifts either.
+func TestProdExampleConfigBuildsEveryModule(t *testing.T) {
+	t.Setenv("LLM_ROUTER_KEY", "x")
+	t.Setenv("HA_TOKEN", "x")
+
+	app, err := Build("../../config.prod.example.yaml", false)
+	if err != nil {
+		t.Fatalf("prod example config must build: %v", err)
+	}
+	if len(app.Sources) != 2 || len(app.Sinks) != 1 || app.LLM == nil || app.LLM.Name() != "openai-compatible" {
+		t.Errorf("modules built: %d sources, %d sinks, llm=%v", len(app.Sources), len(app.Sinks), app.LLM)
+	}
+	if app.Cfg.Schedule.Cron == "" {
+		t.Error("prod runs in serve mode: it needs a cron")
+	}
+	if got := app.Cfg.LLM.Settings["model"]; got != "qwen4" {
+		t.Errorf("model = %v, want qwen4", got)
+	}
+	queries, _ := app.Cfg.Sources[0].Settings["queries"].([]any)
+	presets := map[string]bool{}
+	for _, q := range queries {
+		if m, ok := q.(map[string]any); ok {
+			if p, ok := m["preset"].(string); ok {
+				presets[p] = true
+			}
+		}
+	}
+	for _, p := range []string{"errors", "ssh_auth", "ssh_accepted_external", "fail2ban", "ufw_blocks",
+		"nginx_public", "http_errors", "http_client_errors", "app_login_failures"} {
+		if !presets[p] {
+			t.Errorf("prod config lacks preset %s", p)
+		}
 	}
 }
 
