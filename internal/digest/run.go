@@ -51,6 +51,13 @@ type Runner struct {
 	// a secret must not get further than the runner.
 	Scrub func(string) string
 
+	// Redact, when set, runs over every raw log excerpt before it enters the
+	// report: the samples and templates of log groups and the sample lines
+	// of actors. Log lines carry what the application wrote — a contact
+	// form's email address, a token in a URL — and the report goes to the
+	// LLM, the sinks, history.json and the UI.
+	Redact func(string) string
+
 	// Now is the clock for the run's window and its GeneratedAt; nil means
 	// time.Now. A caller that wants to know the run's ID before it starts
 	// (so it can tag the log lines with it) fixes the instant here.
@@ -91,6 +98,7 @@ func (r *Runner) Run(ctx context.Context) Report {
 
 	r.phase("collecting")
 	report.Findings, report.Stats = r.collect(ctx, report.Window)
+	r.redactFindings(report.Findings)
 	sortFindings(report.Findings)
 	report.Verdict = Verdict(report.Findings)
 
@@ -104,6 +112,7 @@ func (r *Runner) Run(ctx context.Context) Report {
 	}
 
 	r.investigate(ctx, &report)
+	r.redactActors(report.Actors)
 
 	r.phase("summarizing")
 	r.summarize(ctx, &report)
@@ -262,4 +271,28 @@ func sortFindings(fs []Finding) {
 		}
 		return fs[i].Title < fs[j].Title
 	})
+}
+
+func (r *Runner) redactFindings(fs []Finding) {
+	if r.Redact == nil {
+		return
+	}
+	for i := range fs {
+		for j := range fs[i].Groups {
+			g := &fs[i].Groups[j]
+			g.Template = r.Redact(g.Template)
+			g.Sample = r.Redact(g.Sample)
+		}
+	}
+}
+
+func (r *Runner) redactActors(as []Actor) {
+	if r.Redact == nil {
+		return
+	}
+	for i := range as {
+		for j := range as[i].Samples {
+			as[i].Samples[j] = r.Redact(as[i].Samples[j])
+		}
+	}
 }
