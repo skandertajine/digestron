@@ -38,6 +38,22 @@ data:
             - preset: ufw_blocks
             - preset: nginx_public
 
+      - name: vlogs
+        type: victorialogs
+        timeout: 60s
+        settings:
+          url: http://victorialogs.logs.svc.cluster.local:9428
+          exclude_namespaces: [vaultwarden]
+          probes:
+            user_agents: [Uptime-Kuma, kube-probe]
+          queries:
+            - preset: errors
+            - preset: ssh_auth
+            - preset: fail2ban
+            - preset: ufw_blocks
+            - preset: http_errors
+            - preset: http_client_errors
+
     llm:
       type: ollama
       timeout: 120s

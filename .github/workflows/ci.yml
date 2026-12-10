@@ -2,8 +2,11 @@ name: ci
 
 on:
   push:
-    branches: [main]
+    branches: [main, dev]
   pull_request: {}
+  # deploy-dev.yml and release.yml call this workflow and wait for it: an
+  # image only ships from a commit that passed test, lint and vuln.
+  workflow_call: {}
 
 permissions:
   contents: read
@@ -29,7 +32,9 @@ jobs:
           go-version-file: go.mod
       - uses: golangci/golangci-lint-action@v8
         with:
-          version: latest
+          # Pinned, like govulncheck below: a new release must not turn a
+          # commit red on its own now that deploys wait for this workflow.
+          version: v2.14.0
 
   vuln:
     runs-on: ubuntu-latest

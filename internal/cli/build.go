@@ -8,25 +8,31 @@ import (
 	"github.com/skandertajine/digestron/internal/config"
 	"github.com/skandertajine/digestron/internal/digest"
 	"github.com/skandertajine/digestron/internal/llm"
+	"github.com/skandertajine/digestron/internal/logring"
 	"github.com/skandertajine/digestron/internal/metrics"
+	"github.com/skandertajine/digestron/internal/redact"
 	"github.com/skandertajine/digestron/internal/sink"
 	"github.com/skandertajine/digestron/internal/source"
 	"github.com/skandertajine/digestron/internal/store"
 	"github.com/skandertajine/digestron/internal/version"
+	"github.com/skandertajine/digestron/internal/whois"
 )
 
 const defaultModuleTimeout = 30 * time.Second
 
 // App is everything a subcommand needs, built once from the configuration.
 type App struct {
-	Cfg     *config.Config
-	Log     *slog.Logger
-	Metrics *metrics.Metrics
-	Store   *store.Store
-	Sources []digest.RunSource
-	Sinks   []digest.RunSink
-	LLM     digest.LLM // unwrapped, for check probes; nil with --no-llm
-	Runner  *digest.Runner
+	Cfg      *config.Config
+	Log      *slog.Logger
+	Logs     *logring.Ring    // every log line of this process, for the web UI
+	LogLevel *slog.LevelVar   // what stderr prints; changeable at runtime
+	Scrub    *redact.Scrubber // hides configured secrets from text that leaves the process
+	Metrics  *metrics.Metrics
+	Store    *store.Store
+	Sources  []digest.RunSource
+	Sinks    []digest.RunSink
+	LLM      digest.LLM // unwrapped, for check probes; nil with --no-llm
+	Runner   *digest.Runner
 }
 
 // Build loads the configuration and instantiates every module. Any invalid
@@ -36,12 +42,13 @@ func Build(cfgPath string, noLLM bool) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
-	log := newLogger(cfg.Log.Level)
+	scrub := redact.FromConfig(cfg)
+	log, ring, level := newLogger(cfg.Log.Level, scrub)
 
 	m := metrics.New()
 	m.SetBuildInfo(version.Version, version.Commit, runtime.Version())
 
-	app := &App{Cfg: cfg, Log: log, Metrics: m}
+	app := &App{Cfg: cfg, Log: log, Logs: ring, LogLevel: level, Scrub: scrub, Metrics: m}
 
 	for _, mc := range cfg.Sources {
 		s, err := source.Build(mc.Type, mc.Name, mc.Settings)
@@ -87,6 +94,16 @@ func Build(cfgPath string, noLLM bool) (*App, error) {
 		Sinks:      app.Sinks,
 		LLM:        runnerLLM,
 		Log:        log,
+		Scrub:      scrub.Scrub,
+		// Raw log excerpts lose configured secrets and personal data
+		// (emails, phone numbers) before they reach the LLM, sinks or UI.
+		Redact: func(s string) string { return redact.PII(scrub.Scrub(s)) },
+
+		TopActors:          cfg.Digest.TopActors,
+		InvestigateTimeout: cfg.Digest.InvestigateTimeout,
+	}
+	if cfg.Digest.Whois {
+		app.Runner.Enrich = whois.New(cfg.Digest.RDAPURL).Enrich
 	}
 	return app, nil
 }
@@ -107,6 +124,14 @@ func timeoutOr(d time.Duration) time.Duration {
 // real digest and the operator already has it on their phone; exiting
 // non-zero would only make Kubernetes rerun the CronJob (backoffLimit 1,
 // restartPolicy Never) and push the same window a second time.
+//
+// A cancelled run (the operator pressed Stop) is still recorded — its
+// LastRunTimestamp and whatever module stats it collected before stopping are
+// real and worth keeping — but it is never a success: r.Sinks is typically
+// empty because delivery never ran, which the ordinary formula below would
+// read as "nothing failed" and wrongly call success. It gets its own status
+// label instead of folding into "failure", since it was not a failure
+// either — the operator chose to stop it.
 func (a *App) Record(r digest.Report, wall time.Duration) (success bool) {
 	a.Metrics.LastRunTimestamp.Set(float64(r.GeneratedAt.Unix()))
 	a.Metrics.RunDuration.Observe(wall.Seconds())
@@ -145,11 +170,14 @@ func (a *App) Record(r digest.Report, wall time.Duration) (success bool) {
 		a.Metrics.NotificationsTotal.WithLabelValues(st.Sink, status).Inc()
 	}
 
-	success = sinksFailed == 0 && (len(r.Stats) == 0 || sourcesFailed < len(r.Stats))
-	if success {
+	success = !r.Cancelled && sinksFailed == 0 && (len(r.Stats) == 0 || sourcesFailed < len(r.Stats))
+	switch {
+	case success:
 		a.Metrics.RunsTotal.WithLabelValues("success").Inc()
 		a.Metrics.LastSuccessTimestamp.Set(float64(time.Now().Unix()))
-	} else {
+	case r.Cancelled:
+		a.Metrics.RunsTotal.WithLabelValues("cancelled").Inc()
+	default:
 		a.Metrics.RunsTotal.WithLabelValues("failure").Inc()
 	}
 	return success

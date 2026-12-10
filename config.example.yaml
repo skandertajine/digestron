@@ -14,6 +14,9 @@ digest:
   context: >
     Optional free text appended to the system prompt: a short description of
     your infrastructure helps the model write relevant summaries.
+  top_actors: 5 # most active IPs investigated in detail for the LLM; 0 disables
+  investigate_timeout: 30s
+  whois: true # reverse DNS + RDAP owner of public actors (queries rdap.org)
 
 schedule: # serve mode only; ignored by `digestron run`
   cron: "5 * * * *"
@@ -58,6 +61,51 @@ sources:
               breakdown:
                 terms: { field: "client.ip", size: 10 }
 
+  # VictoriaLogs over its LogsQL HTTP API. Stats presets count on the server;
+  # the errors preset streams candidate lines, classifies them in Go and
+  # compresses them into templates (count, first/last seen, one redacted
+  # sample) ranked and capped before the LLM sees them.
+  - name: vlogs
+    type: victorialogs
+    timeout: 60s # module timeout: covers every query of the source
+    settings:
+      url: http://victorialogs:9428
+      # username: reader          # basic auth, or:
+      # password: (dollar-brace env reference)
+      # bearer_token: (dollar-brace env reference)
+      max_rows: 20000 # rows one line query reads; the rest is counted as unread
+      max_groups: 30 # log groups handed to the LLM, across the source
+      max_chars: 6000 # prompt character budget for those groups
+      exclude_namespaces: [vaultwarden] # never queried, whatever the query
+      # trusted_networks: [192.168.0.0/16] # ssh_accepted_external; default: private ranges
+      probes: # excluded from nginx_public, http_errors, http_client_errors
+        client_ips: [10.42.0.243] # addresses or IPv4 CIDRs
+        user_agents: [Uptime-Kuma, kube-probe]
+      silent: # streams active over the lookback and quiet in the window
+        enabled: true
+        lookback: 168h
+        min_expected: 10 # skip streams that average fewer lines per window
+        ignore: ["arc-runners", "*/anacron.service"] # globs on scope or node/scope
+        severity: { warning: 1 }
+      queries:
+        - preset: errors
+          filter: '-(namespace:arc-runners container:runner)' # ANDed to the preset
+          severity: { warning: 20, critical: 500 }
+        - preset: ssh_auth
+        - preset: ssh_accepted_external
+        - preset: fail2ban
+        - preset: ufw_blocks
+        - preset: nginx_public
+        - preset: http_errors
+        - preset: http_client_errors
+        - preset: app_login_failures
+        # Custom: kind stats (count + breakdown by fields) or lines (grouped).
+        - name: "oom kills"
+          kind: stats
+          filter: 'OOMKilled'
+          by: [namespace]
+          severity: { warning: 1, critical: 5 }
+
   - name: prom
     type: prometheus
     timeout: 15s
@@ -79,6 +127,13 @@ llm:
     num_ctx: 8192 # explicit: the server default silently truncates
     keep_alive: 10m
     think: false # reasoning models: spend num_predict on the answer, not a trace
+    # Sampling: unset keeps the Modelfile's value, often tuned for chat. Set,
+    # it is sent even at 0 (how presence_penalty is switched off). Unknown
+    # keys are refused at start, so a typo cannot leave the default in place.
+    # temperature: 0.2
+    # top_p: 0.9
+    # presence_penalty: 0
+    # seed: 42 # same request, same reply
     # openai-compatible variant (works with OpenAI, a LiteLLM proxy, vLLM,
     # LM Studio, Groq, Mistral...):
     #   url: http://litellm:4000
@@ -97,6 +152,9 @@ sinks:
       token: ${HA_TOKEN} # sent as a Bearer header, never in the URL
       service: mobile_app_iphone
       # template: "{{ .Verdict }} — {{ .Summary }}" # optional message override
+      # link: http://digestron.example/ # teaser notification, tap opens the full report
+      # max_chars: 450 # cap on the notification text
+      # group: digestron # phone thread; quiet hours replace each other under <group>-info
 
   - name: mail
     type: email

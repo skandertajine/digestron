@@ -15,6 +15,7 @@ import (
 	_ "github.com/skandertajine/digestron/internal/sink/webhook"
 	_ "github.com/skandertajine/digestron/internal/source/elasticsearch"
 	_ "github.com/skandertajine/digestron/internal/source/prometheus"
+	_ "github.com/skandertajine/digestron/internal/source/victorialogs"
 )
 
 func main() {

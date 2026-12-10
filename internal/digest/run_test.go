@@ -2,11 +2,14 @@ package digest
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -16,11 +19,15 @@ type fakeSource struct {
 	findings []Finding
 	err      error
 	delay    time.Duration
+	hook     func() // called from inside Collect, e.g. to cancel the run's context
 }
 
 func (f fakeSource) Name() string { return f.name }
 
 func (f fakeSource) Collect(ctx context.Context, _ Window) ([]Finding, error) {
+	if f.hook != nil {
+		f.hook()
+	}
 	if f.delay > 0 {
 		select {
 		case <-ctx.Done():
@@ -73,7 +80,7 @@ func TestRunHappyPath(t *testing.T) {
 			{Source: fakeSource{name: "a", findings: []Finding{{Source: "a", Title: "t1", Count: 9, Severity: SeverityCritical}}}},
 		},
 		Sinks: []RunSink{{Sink: sink}},
-		LLM:   fakeLLM{resp: Response{Text: "trouble brewing", Model: "m1", PromptTokens: 10, CompletionTokens: 5}},
+		LLM:   fakeLLM{resp: Response{Text: `{"headline":"trouble brewing","actors":[]}`, Model: "m1", PromptTokens: 10, CompletionTokens: 5}},
 		Log:   quietLogger(),
 	}
 
@@ -311,5 +318,185 @@ func TestSourceProblemsSeparatesFailedFromPartial(t *testing.T) {
 
 	if p := SourceProblems(Report{Stats: []SourceStats{{Source: "healthy", Findings: 3}}}); p != "" {
 		t.Errorf("SourceProblems() = %q, want empty when every source answered", p)
+	}
+}
+
+// A caller that wants a run's ID before the run starts fixes the instant here:
+// the ID is derived from GeneratedAt, and the log lines of the run are tagged
+// with it while the run is still going.
+func TestRunUsesTheInjectedClock(t *testing.T) {
+	fixed := time.Date(2026, 9, 22, 1, 10, 0, 3100, time.UTC)
+	r := &Runner{Title: "t", Window: time.Hour, Log: quietLogger(), Now: func() time.Time { return fixed }}
+
+	report := r.Run(context.Background())
+
+	if !report.GeneratedAt.Equal(fixed) || !report.Window.To.Equal(fixed) {
+		t.Errorf("GeneratedAt %v, Window.To %v; want both %v", report.GeneratedAt, report.Window.To, fixed)
+	}
+	if !report.Window.From.Equal(fixed.Add(-time.Hour)) {
+		t.Errorf("Window.From = %v, want one hour before the injected instant", report.Window.From)
+	}
+}
+
+func TestRunWithoutClockUsesTimeNow(t *testing.T) {
+	before := time.Now()
+	report := (&Runner{Title: "t", Window: time.Hour, Log: quietLogger()}).Run(context.Background())
+	if report.GeneratedAt.Before(before) || time.Since(report.GeneratedAt) > time.Minute {
+		t.Errorf("GeneratedAt = %v, want about now", report.GeneratedAt)
+	}
+}
+
+// The debug lines say what happened and how long it took. They never carry a
+// finding, a prompt or a reply: the README promises that logs hold no
+// content, and the UI now shows them to anyone who opens the page.
+func TestRunLogsTheStepsAndNeverTheContent(t *testing.T) {
+	var buf strings.Builder
+	log := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	r := &Runner{
+		Title: "t", Window: time.Hour, Log: log, LLMTimeout: time.Second,
+		Sources: []RunSource{{Source: fakeSource{name: "es", findings: []Finding{
+			{Source: "es", Title: "FINDING-TITLE-MARKER", Count: 3, Details: map[string]int{"10.9.8.7": 3}}}}}},
+		LLM:   fakeLLM{resp: Response{Text: "REPLY-TEXT-MARKER", Model: "m", PromptTokens: 5, CompletionTokens: 2}},
+		Sinks: []RunSink{{Sink: &fakeSink{name: "phone"}}},
+	}
+	r.Run(context.Background())
+
+	out := buf.String()
+	for _, step := range []string{"run started", "collecting", "source done", "llm request", "llm response", "delivering", "sink done"} {
+		if !strings.Contains(out, `msg="`+step+`"`) && !strings.Contains(out, "msg="+step) {
+			t.Errorf("no %q line in the debug output:\n%s", step, out)
+		}
+	}
+	for _, content := range []string{"FINDING-TITLE-MARKER", "REPLY-TEXT-MARKER", "10.9.8.7"} {
+		if strings.Contains(out, content) {
+			t.Errorf("content %q reached the log:\n%s", content, out)
+		}
+	}
+	if !strings.Contains(out, "reply_bytes=17") || !strings.Contains(out, "prompt_tokens=5") {
+		t.Errorf("the llm response line must carry sizes and token counts:\n%s", out)
+	}
+}
+
+// An upstream that rejects a request often quotes it back, and every error
+// the runner records goes on to the sinks, to history.json and to the UI. The
+// secret must not get past the runner.
+func TestRunScrubsErrorsAndSummaryBeforeTheyEnterTheReport(t *testing.T) {
+	const secret = "SENTINEL-token-12345"
+	scrub := func(s string) string { return strings.ReplaceAll(s, secret, "<redacted>") }
+	sink := &fakeSink{name: "phone", err: errors.New("401 Unauthorized: " + secret)}
+
+	failing := &Runner{
+		Title: "t", Window: time.Hour, Log: quietLogger(), Scrub: scrub, LLMTimeout: time.Second,
+		Sources: []RunSource{{Source: fakeSource{name: "es", err: errors.New(`query "x": 401 {"got":"` + secret + `"}`)}}},
+		LLM:     fakeLLM{err: errors.New("llm 500: " + secret)},
+		Sinks:   []RunSink{{Sink: sink}},
+	}
+	report := failing.Run(context.Background())
+
+	for what, text := range map[string]string{
+		"source error": report.Stats[0].Err,
+		"llm error":    report.LLM.Err,
+		"sink error":   report.Sinks[0].Err,
+	} {
+		if strings.Contains(text, secret) || !strings.Contains(text, "<redacted>") {
+			t.Errorf("%s = %q, want the secret replaced and the rest kept", what, text)
+		}
+	}
+	// What the sink was handed is what history and the phone get.
+	if got := sink.received[0].Stats[0].Err; strings.Contains(got, secret) {
+		t.Errorf("the sink received an unscrubbed source error: %q", got)
+	}
+	if got := RenderText(sink.received[0]); strings.Contains(got, secret) {
+		t.Errorf("the rendered digest carries the secret:\n%s", got)
+	}
+
+	chatty := &Runner{
+		Title: "t", Window: time.Hour, Log: quietLogger(), Scrub: scrub, LLMTimeout: time.Second,
+		LLM: fakeLLM{resp: Response{Text: `{"headline":"all quiet, token ` + secret + `","actors":[]}`, Model: "m"}},
+	}
+	if got := chatty.Run(context.Background()).Summary; strings.Contains(got, secret) || !strings.Contains(got, "<redacted>") {
+		t.Errorf("summary = %q, want the secret replaced and the rest kept", got)
+	}
+}
+
+func TestRunWithoutScrubKeepsErrorsAsTheyAre(t *testing.T) {
+	r := &Runner{Title: "t", Window: time.Hour, Log: quietLogger(),
+		Sources: []RunSource{{Source: fakeSource{name: "es", err: errors.New("plain failure")}}}}
+	if got := r.Run(context.Background()).Stats[0].Err; got != "plain failure" {
+		t.Errorf("error = %q, want it untouched when no scrubber is set", got)
+	}
+}
+
+// A run cancelled while collecting must not spend a prompt or send a digest
+// the operator just abandoned.
+func TestRunStopsAtTheStageItWasCancelledIn(t *testing.T) {
+	llm := &countingLLM{}
+	sink := &fakeSink{name: "phone"}
+	ctx, cancel := context.WithCancel(context.Background())
+	r := &Runner{
+		Title: "t", Window: time.Hour, Log: quietLogger(),
+		Sources: []RunSource{{Source: fakeSource{name: "es", hook: cancel}}},
+		LLM:     llm,
+		Sinks:   []RunSink{{Sink: sink}},
+	}
+	report := r.Run(ctx)
+
+	if llm.calls.Load() != 0 {
+		t.Errorf("llm called %d times, want 0: the run was cancelled before summarizing", llm.calls.Load())
+	}
+	if len(sink.received) != 0 {
+		t.Error("a sink received a report from a cancelled run")
+	}
+	if len(report.Stats) != 1 || report.Stats[0].Source != "es" {
+		t.Errorf("the collected stats must still be in the report: %+v", report.Stats)
+	}
+}
+
+func TestRunPhaseCallbackReflectsEachStage(t *testing.T) {
+	var mu sync.Mutex
+	var seen []string
+	r := &Runner{
+		Title: "t", Window: time.Hour, Log: quietLogger(), LLMTimeout: time.Second,
+		Sources: []RunSource{{Source: fakeSource{name: "es"}}},
+		LLM:     fakeLLM{resp: Response{Text: "ok", Model: "m"}},
+		Sinks:   []RunSink{{Sink: &fakeSink{name: "phone"}}},
+		OnPhase: func(p string) { mu.Lock(); seen = append(seen, p); mu.Unlock() },
+	}
+	r.Run(context.Background())
+	if want := []string{"collecting", "summarizing", "delivering"}; !slices.Equal(seen, want) {
+		t.Errorf("phases = %v, want %v in order", seen, want)
+	}
+}
+
+func TestRunWithoutOnPhaseIsUnaffected(_ *testing.T) {
+	r := &Runner{Title: "t", Window: time.Hour, Log: quietLogger()}
+	r.Run(context.Background()) // must not panic with OnPhase nil
+}
+
+// countingLLM counts calls without needing a full fakeLLM setup.
+type countingLLM struct{ calls atomic.Int32 }
+
+func (c *countingLLM) Name() string { return "counting" }
+func (c *countingLLM) Complete(context.Context, Request) (Response, error) {
+	c.calls.Add(1)
+	return Response{Text: "x", Model: "m"}, nil
+}
+
+// The report names the weights that answered, not only the alias asked for,
+// and stays silent about them when the provider cannot tell.
+func TestRunRecordsTheModelActuallyServed(t *testing.T) {
+	r := &Runner{Title: "t", Window: time.Hour, Log: quietLogger(),
+		LLM: fakeLLM{resp: Response{Text: "x", Model: "qwen3.5:9b", ModelDigest: "5b0d1a4e", ModelSize: "4.7B Q4_K_M"}}}
+	got := r.Run(context.Background()).LLM
+	if got.Model != "qwen3.5:9b" || got.ModelDigest != "5b0d1a4e" || got.ModelSize != "4.7B Q4_K_M" {
+		t.Errorf("llm stats = %+v", got)
+	}
+
+	raw, err := json.Marshal(LLMStats{Provider: "openai-compatible", Model: "m"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "model_digest") || strings.Contains(string(raw), "model_size") {
+		t.Errorf("unknown identification must be omitted: %s", raw)
 	}
 }
