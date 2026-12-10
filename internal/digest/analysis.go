@@ -24,8 +24,11 @@ import (
 // targets, timing) is already in the data for Go to group. A reply that still
 // carries either field is read without it.
 type Analysis struct {
-	Headline string          `json:"headline"`
-	Actors   []ActorAnalysis `json:"actors"`
+	Headline string `json:"headline"`
+	// Logs summarizes the log groups and silent streams, which Go already
+	// selected, compressed and capped: the model only puts them in words.
+	Logs   string          `json:"logs,omitempty"`
+	Actors []ActorAnalysis `json:"actors"`
 }
 
 type ActorAnalysis struct {
@@ -57,6 +60,7 @@ func AnalysisSchema(actors []Actor) json.RawMessage {
 		"type": "object",
 		"properties": map[string]any{
 			"headline": map[string]any{"type": "string"},
+			"logs":     map[string]any{"type": "string"},
 			"actors": map[string]any{
 				"type": "array", "minItems": len(ips), "maxItems": len(ips),
 				"items": map[string]any{
@@ -73,7 +77,7 @@ func AnalysisSchema(actors []Actor) json.RawMessage {
 				},
 			},
 		},
-		"required":             []string{"headline", "actors"},
+		"required":             []string{"headline", "logs", "actors"},
 		"additionalProperties": false,
 	}
 	raw, _ := json.Marshal(schema)
@@ -152,6 +156,9 @@ func RenderAnalysis(a Analysis, actors []Actor, language string) string {
 
 	var b strings.Builder
 	b.WriteString(strings.TrimSpace(a.Headline) + "\n")
+	if logs := strings.TrimSpace(a.Logs); logs != "" {
+		b.WriteString("\n" + logs + "\n")
+	}
 	for i, act := range actors {
 		who := act.Network
 		switch {

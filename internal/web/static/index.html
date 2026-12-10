@@ -351,6 +351,19 @@
 </section>
 
 <script>
+// Log groups and silent streams of a log finding: templates with their
+// count and stream, the redacted sample on hover, what the caps left out.
+const logBlock = f => {
+  const where = (n, s) => esc(n ? n + "/" + s : s);
+  const groups = (f.groups || []).map(g =>
+    `<div class="mono" style="font-size:.72rem;margin-top:.3rem" title="${esc(g.sample || "")}">${pill(g.severity)} ${g.count}× <span style="color:var(--muted)">${where(g.node, g.scope)}</span> ${esc(g.template)}</div>`).join("");
+  const silent = (f.silent || []).map(s =>
+    `<div class="mono" style="font-size:.72rem;margin-top:.3rem">silent: ${where(s.node, s.scope)} since ${esc(s.last_seen)} (~${s.expected}/window)</div>`).join("");
+  const o = f.omitted;
+  const omitted = o && (o.groups || o.unread)
+    ? `<div style="font-size:.72rem;margin-top:.3rem;color:var(--muted-2)">omitted: ${o.groups || 0} groups (${o.lines || 0} lines), ${o.unread || 0} lines unread</div>` : "";
+  return groups + silent + omitted;
+};
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 const sevColor = v => ({info: "var(--info)", warning: "var(--warning)", critical: "var(--critical)"}[v] || "var(--ok)");
 const pill = v => `<span class="pill ${esc(v)}">${esc(v)}</span>`;
@@ -558,7 +571,7 @@ async function show(id, reveal) {
       <td>${esc(f.title)}</td>
       <td>${f.count}</td>
       <td><div class="chips">${Object.entries(f.details || {}).sort((a, b) => b[1] - a[1])
-        .map(([k, v]) => `<span class="chip">${esc(k)}=${v}</span>`).join("") || "—"}</div></td>
+        .map(([k, v]) => `<span class="chip">${esc(k)}=${v}</span>`).join("") || "—"}</div>${logBlock(f)}</td>
     </tr>`).join("") || `<tr><td colspan="5" style="color:var(--muted-2)">none</td></tr>`;
 
   const sourceCards = (r.stats || []).map(s => `

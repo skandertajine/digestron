@@ -61,6 +61,48 @@ type Finding struct {
 	Count    int            `json:"count"`
 	Severity Severity       `json:"severity"`
 	Details  map[string]int `json:"details,omitempty"` // breakdown, e.g. IP -> count
+
+	// Groups, Omitted and Silent are filled by log sources that read raw
+	// lines (victorialogs). Lines are compressed into templates in Go before
+	// anything reaches the LLM; Omitted says how much the caps left out, so a
+	// digest never passes a sample off as the whole.
+	Groups  []LogGroup     `json:"groups,omitempty"`
+	Omitted *LogOmitted    `json:"omitted,omitempty"`
+	Silent  []SilentStream `json:"silent,omitempty"`
+}
+
+// LogGroup is every selected line of one stream that normalizes to the same
+// template: variable parts (IPs, ids, numbers, timestamps) are masked, so a
+// thousand retries of one failure are one group with a count.
+type LogGroup struct {
+	Node      string    `json:"node,omitempty"`
+	Scope     string    `json:"scope"` // namespace/container, unit or service
+	Template  string    `json:"template"`
+	Count     int       `json:"count"`
+	Severity  Severity  `json:"severity"` // of the worst line, decided in Go
+	FirstSeen time.Time `json:"first_seen"`
+	LastSeen  time.Time `json:"last_seen"`
+	Sample    string    `json:"sample,omitempty"` // one redacted raw line
+}
+
+// LogOmitted counts what a log finding does not show: groups beyond the caps
+// (max groups, prompt character budget) and their lines, plus matching lines
+// that were never read because of the row cap.
+type LogOmitted struct {
+	Groups int `json:"groups,omitempty"`
+	Lines  int `json:"lines,omitempty"`
+	Unread int `json:"unread,omitempty"`
+}
+
+// SilentStream is a log stream that was active over the lookback period and
+// wrote nothing during the window.
+type SilentStream struct {
+	Node     string    `json:"node,omitempty"`
+	Scope    string    `json:"scope"`
+	LastSeen time.Time `json:"last_seen"`
+	// Expected is how many lines the stream writes in a window of this
+	// length on average over the lookback: why its silence is notable.
+	Expected int `json:"expected"`
 }
 
 // Actor is one source IP among the most active of the window, with what it

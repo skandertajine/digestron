@@ -61,6 +61,51 @@ sources:
               breakdown:
                 terms: { field: "client.ip", size: 10 }
 
+  # VictoriaLogs over its LogsQL HTTP API. Stats presets count on the server;
+  # the errors preset streams candidate lines, classifies them in Go and
+  # compresses them into templates (count, first/last seen, one redacted
+  # sample) ranked and capped before the LLM sees them.
+  - name: vlogs
+    type: victorialogs
+    timeout: 60s # module timeout: covers every query of the source
+    settings:
+      url: http://victorialogs:9428
+      # username: reader          # basic auth, or:
+      # password: (dollar-brace env reference)
+      # bearer_token: (dollar-brace env reference)
+      max_rows: 20000 # rows one line query reads; the rest is counted as unread
+      max_groups: 30 # log groups handed to the LLM, across the source
+      max_chars: 6000 # prompt character budget for those groups
+      exclude_namespaces: [vaultwarden] # never queried, whatever the query
+      # trusted_networks: [192.168.0.0/16] # ssh_accepted_external; default: private ranges
+      probes: # excluded from nginx_public, http_errors, http_client_errors
+        client_ips: [10.42.0.243] # addresses or IPv4 CIDRs
+        user_agents: [Uptime-Kuma, kube-probe]
+      silent: # streams active over the lookback and quiet in the window
+        enabled: true
+        lookback: 168h
+        min_expected: 10 # skip streams that average fewer lines per window
+        ignore: ["arc-runners", "*/anacron.service"] # globs on scope or node/scope
+        severity: { warning: 1 }
+      queries:
+        - preset: errors
+          filter: '-(namespace:arc-runners container:runner)' # ANDed to the preset
+          severity: { warning: 20, critical: 500 }
+        - preset: ssh_auth
+        - preset: ssh_accepted_external
+        - preset: fail2ban
+        - preset: ufw_blocks
+        - preset: nginx_public
+        - preset: http_errors
+        - preset: http_client_errors
+        - preset: app_login_failures
+        # Custom: kind stats (count + breakdown by fields) or lines (grouped).
+        - name: "oom kills"
+          kind: stats
+          filter: 'OOMKilled'
+          by: [namespace]
+          severity: { warning: 1, critical: 5 }
+
   - name: prom
     type: prometheus
     timeout: 15s

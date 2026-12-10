@@ -24,10 +24,11 @@ func RenderText(r Report) string {
 		b.WriteString("\n")
 		for _, f := range r.Findings {
 			fmt.Fprintf(&b, "- [%s] %s: %d", f.Severity, f.Title, f.Count)
-			if top := topDetails(f.Details, 3); top != "" {
+			if top := topDetails(f.Details, 3); top != "" && len(f.Groups) == 0 && len(f.Silent) == 0 {
 				fmt.Fprintf(&b, " (%s)", top)
 			}
 			b.WriteString("\n")
+			renderLogs(&b, f)
 		}
 	}
 
@@ -97,4 +98,41 @@ func topDetails(details map[string]int, n int) string {
 		parts[i] = fmt.Sprintf("%s=%d", it.k, it.v)
 	}
 	return strings.Join(parts, ", ")
+}
+
+// renderedGroups caps the log groups printed under one finding: the text
+// digest is a fallback read on a phone, the full list is in the report.
+const renderedGroups = 5
+
+// renderLogs prints the top log groups and the silent streams of a finding,
+// and says how much is left out, so the raw digest stays honest on its own.
+func renderLogs(b *strings.Builder, f Finding) {
+	for i, g := range f.Groups {
+		if i == renderedGroups {
+			fmt.Fprintf(b, "    … %d more groups in the report\n", len(f.Groups)-renderedGroups)
+			break
+		}
+		fmt.Fprintf(b, "    %d× %s: %s\n", g.Count, where(g.Node, g.Scope), g.Template)
+	}
+	if o := f.Omitted; o != nil && (o.Groups > 0 || o.Unread > 0) {
+		var parts []string
+		if o.Groups > 0 {
+			parts = append(parts, fmt.Sprintf("%d groups (%d lines) beyond the caps", o.Groups, o.Lines))
+		}
+		if o.Unread > 0 {
+			parts = append(parts, fmt.Sprintf("%d matching lines not read (row cap)", o.Unread))
+		}
+		fmt.Fprintf(b, "    omitted: %s\n", strings.Join(parts, ", "))
+	}
+	for _, s := range f.Silent {
+		fmt.Fprintf(b, "    silent: %s, last line %s UTC (~%d expected)\n",
+			where(s.Node, s.Scope), s.LastSeen.UTC().Format("01-02 15:04"), s.Expected)
+	}
+}
+
+func where(node, scope string) string {
+	if node == "" {
+		return scope
+	}
+	return node + "/" + scope
 }

@@ -4,7 +4,7 @@ Drowning in logs and metrics? Copy-pasting them into a chatbot to figure out
 what happened tonight? That's digestron's job.
 
 digestron **pulls** whatever matters from your existing stack — security
-events, logs, metrics, any signal Elasticsearch or Prometheus can count —
+events, logs, metrics, any signal Elasticsearch, VictoriaLogs or Prometheus can count —
 aggregates it deterministically, has your **LLM** (local Ollama or any
 OpenAI-compatible API) write a short plain-language summary, and **delivers**
 it to your notification channels (Home Assistant, email, any webhook), on
@@ -115,6 +115,7 @@ the ingress internal.
 |---|---|
 | `elasticsearch` | Runs `_search` queries over your log indices. Ships with presets; fully custom bodies supported. |
 | `prometheus` | Instant or range queries against any Prometheus-compatible API. |
+| `victorialogs` | LogsQL over the VictoriaLogs HTTP API: security presets counted on the server, platform errors compressed into templates in Go, silent streams. |
 
 Each query yields one finding: a count, a severity scored against your
 `severity: {warning: N, critical: M}` thresholds, and a breakdown (by
@@ -147,6 +148,74 @@ analysed text, `http.response.status_code` through a numeric `range`:
 | `app_login_failures` | Failed logins across common apps (Home Assistant, ArgoCD, Grafana, Immich, Vaultwarden) | `kubernetes.namespace`, `message` |
 | `ufw_blocks` | Directed firewall blocks (multicast noise excluded) | `ufw.action`, `destination.ip`, `client.ip` |
 | `nginx_public` | HTTP errors on the public edge | `source`, `http.response.status_code`, `client.ip` |
+
+### VictoriaLogs
+
+Built for logs shipped by Grafana Alloy's Loki push, where stream labels
+become fields: `source` (`journal`, `pod`, `file`, `syslog`), `node`, and
+`namespace`/`container`/`pod`/`app` for pods, `unit`/`priority` for the
+journal, `service`/`file` for files. Every query runs over the digest
+window (`_time:[from, to)`), through `POST /select/logsql/query`, streamed
+one JSON line at a time; `check` runs a one-line stats query, the path the
+digest uses.
+
+Two kinds of queries. **Stats** queries (every security preset) count on the
+server and break the count down with `stats by (...)`: no log line leaves
+VictoriaLogs. **Line** queries (the `errors` preset, custom `kind: lines`)
+read the matching rows, at most `max_rows` (newest first), and:
+
+1. classify each row in Go (for `errors`): journald by `priority`
+   (`emerg`/`alert`/`crit` critical, `err` warning); other lines by an
+   explicit level (field, `level=`, JSON `"level"`, klog `E1210`, nginx
+   `[error]`, a leading `ERROR`/`FATAL`), by content that overrides any
+   level (`panic:`, `OOMKilled`, `CrashLoopBackOff`, `segfault`,
+   `Out of memory`, a Python traceback), and finally by a bare
+   `ERROR`/`FATAL`/`CRITICAL` token, unless the line says `error=nil`,
+   `errors=0`, `"error": null` or `0 errors`. The LogsQL filter is only a
+   coarse superset of this.
+2. mask emails and phone numbers, then normalize the message into a template
+   (IPs, UUIDs, hex ids, numbers, durations, timestamps, quoted values other
+   than `msg`/`err`/`error`, pod hash suffixes) and group by
+   (node, namespace/container | unit | service, template) with a count,
+   first/last seen and one sample line;
+3. rank the groups (severity, then count) and keep at most `max_groups`
+   (default 30) within `max_chars` (default 6000) across the source. What is
+   left out is counted in the finding's `omitted` (groups, their lines, and
+   matching lines never read because of `max_rows`) and printed in the
+   digest, so a capped list never reads as the whole story.
+
+Samples and templates pass through the configured-secret scrubber and the
+email/phone mask again in the runner before they reach the LLM, the sinks,
+`history.json` or the UI. `exclude_namespaces` is added to every query and
+re-checked on every row.
+
+**Silent streams**: one stats query over `silent.lookback` (default 168h)
+lists, per stream, the line count and the last line. A stream with nothing
+in the window that averaged at least `silent.min_expected` lines per window
+is reported with its last-seen time. Pods are keyed by namespace across
+nodes (a rescheduled pod is not an outage), units and services per node.
+Ephemeral units (`session-*.scope`, `run-*.scope`, `user@*.service`) and the
+globs in `silent.ignore` are skipped.
+
+| Preset | Kind | Measures | Breakdown |
+|---|---|---|---|
+| `errors` | lines | journald `priority` ≤ err, pod/file/syslog error lines (see above) | groups + per stream |
+| `ssh_auth` | stats | sshd `Failed password`, `Invalid user`, `authentication failure` | IP, node |
+| `ssh_accepted_external` | stats | sshd `Accepted` from outside `trusted_networks` (default: private ranges) | IP, node |
+| `fail2ban` | stats | fail2ban `Ban` (an `Unban` is the ban expiring) | IP, jail |
+| `ufw_blocks` | stats | `[UFW BLOCK]` kernel lines, multicast/broadcast excluded | SRC, DPT |
+| `nginx_public` | stats | nginx access lines (source `file`/`syslog`, `service`/`file` naming nginx) answered ≥ 400 | client, status |
+| `http_errors` | stats | traefik access log 5xx and 429, per backend service | service, status |
+| `http_client_errors` | stats | traefik 401/403/404, scored on the busiest client (a burst, not a busy hour) | client, host |
+| `app_login_failures` | stats | failed logins as Home Assistant, Grafana, ArgoCD, Immich, Vaultwarden, postgres word them | IP, namespace |
+
+The three HTTP presets drop health probes: `probes.client_ips` (addresses or
+IPv4 CIDRs) and `probes.user_agents` (substrings; traefik only logs the user
+agent when told to keep the `User-Agent` header). A preset query takes an
+extra `filter`, ANDed to its own; a custom query is a `filter` plus either
+`kind: stats` with `by` fields or `kind: lines`. Settings and defaults are in
+[config.example.yaml](config.example.yaml); a production setup with every
+preset in [config.prod.example.yaml](config.prod.example.yaml).
 
 ## LLM providers
 

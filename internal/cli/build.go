@@ -95,6 +95,9 @@ func Build(cfgPath string, noLLM bool) (*App, error) {
 		LLM:        runnerLLM,
 		Log:        log,
 		Scrub:      scrub.Scrub,
+		// Raw log excerpts lose configured secrets and personal data
+		// (emails, phone numbers) before they reach the LLM, sinks or UI.
+		Redact: func(s string) string { return redact.PII(scrub.Scrub(s)) },
 
 		TopActors:          cfg.Digest.TopActors,
 		InvestigateTimeout: cfg.Digest.InvestigateTimeout,

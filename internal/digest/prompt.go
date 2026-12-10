@@ -30,7 +30,7 @@ func BuildRequest(r Report, language, operatorContext string) (Request, error) {
 		return Request{}, err
 	}
 
-	system := "You are a security analyst. You write the hourly security report of a monitored infrastructure for its operator.\n"
+	system := "You are a security and operations analyst. You write the hourly report of a monitored infrastructure for its operator.\n"
 	if operatorContext != "" {
 		system += "Infrastructure context: " + operatorContext + "\n"
 	}
@@ -76,12 +76,15 @@ const analysisInstructions = `The user message contains the security data of ONE
 What the data contains:
 - findings: one counter per detection, with a per-key breakdown in details (often IP -> count).
 - actors: the most active source IPs of the window, ranked. For each: events, the findings it appears in, active_minutes, events_per_minute, facets (top values of log_source, app, fail2ban_jail, dst_port, protocol, http_method, http_status, url, user_agent), samples (raw log lines), and when known hostname, network (registry owner) and country. internal=true means a home-network address.
+- findings may carry groups: error log lines already selected and compressed in code. Each group is one template (variable parts masked as <ip>, <n>, <ts>...) of one stream (node and scope: namespace/container, systemd unit or service), with its count, first_seen, last_seen and one redacted sample line. omitted says how many groups and lines the size caps left out, and how many matching lines were not read.
+- findings may carry silent: log streams that wrote regularly over the past days (expected = usual lines per window) and nothing in this window, with the time of their last line.
 - sources: modules that listed an error did not fully answer; their counts are incomplete.
 Facts: "firewall blocked flows" are INBOUND connections that the firewall dropped before reaching any service. The verdict and the severities are computed in code and final.
 
 Do this analysis, in order:
 1. headline: one sentence, at most 200 characters: the verdict and the single most important fact of the window. If a source failed, say the run is incomplete.
-2. actors: one entry per element of the data's actors list, same order, same ip, nothing else. For each:
+2. logs: at most three sentences on the log groups and silent streams: which services or units fail, how often, what the samples say, which streams went silent and since when. Use only what groups and silent contain; if omitted is not empty, say that more errors exist than shown. Empty string if no finding has groups or silent.
+3. actors: one entry per element of the data's actors list, same order, same ip, nothing else. For each:
    - activity: one or two sentences on what this IP did, using only its facets and samples: which ports, apps, URLs or jails it hit, which usernames or paths appear in the samples, which tool the user agent names. Do not repeat its owner, country or event count, they are printed next to it. Never name a country, port, path or username that is not written in the data.
    - pattern: port_scan (many destination ports, blocked by the firewall), ssh_bruteforce (sshd failures, usernames tried), web_login_bruteforce (failed logins on an application), web_vuln_scan (HTTP errors on probing paths such as /.env, /wp-login.php, /admin), bot_crawler (ordinary HTTP pages, crawler user agent), internal_device (internal=true and no attack sign), unclear.
    - threat: high if success is true or the IP targets a login with many attempts; medium for a targeted brute force or vulnerability scan; low for blocked port scans, crawlers and internal devices.
