@@ -44,13 +44,12 @@ func TestExampleConfigBuildsEveryModule(t *testing.T) {
 // qwen4, serve mode. Built like the example so it never drifts either.
 func TestProdExampleConfigBuildsEveryModule(t *testing.T) {
 	t.Setenv("LLM_ROUTER_KEY", "x")
-	t.Setenv("HA_TOKEN", "x")
 
 	app, err := Build("../../config.prod.example.yaml", false)
 	if err != nil {
 		t.Fatalf("prod example config must build: %v", err)
 	}
-	if len(app.Sources) != 2 || len(app.Sinks) != 1 || app.LLM == nil || app.LLM.Name() != "openai-compatible" {
+	if len(app.Sources) != 2 || len(app.Sinks) != 0 || app.LLM == nil || app.LLM.Name() != "openai-compatible" {
 		t.Errorf("modules built: %d sources, %d sinks, llm=%v", len(app.Sources), len(app.Sinks), app.LLM)
 	}
 	if app.Cfg.Schedule.Cron == "" {

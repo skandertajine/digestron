@@ -1,13 +1,13 @@
 # Production configuration of the homelab: VictoriaLogs (fed by Grafana
 # Alloy's Loki push: journald of every node, pod logs, and soon the Pi's
 # nginx/fail2ban files and syslog) plus Prometheus, summarized by the LLM
-# router, delivered to the phone. Daemon mode:
+# router, read in the web UI. Daemon mode:
 #
 #   digestron serve -config /etc/digestron/config.yaml
 #
 # Built in CI with the real registries (internal/cli/build_test.go), so it
 # cannot drift from the code. Secrets come from the environment:
-# LLM_ROUTER_KEY and HA_TOKEN.
+# LLM_ROUTER_KEY.
 
 log:
   level: info
@@ -24,8 +24,10 @@ digest:
     legitimes. skander-b850m-aorus-elite-wifi6e-ice (192.168.0.252) :
     control-plane, protege par UFW, porte Home Assistant et Frigate.
     raspberrypi (192.168.0.213) : edge nginx public, protege par fail2ban.
-    em-gallant-kapitsa (192.168.6.2) : noeud Scaleway relie par VPN, porte
-    VictoriaLogs, Prometheus, digestron et les runners GitHub (arc-runners).
+    em-gallant-kapitsa (192.168.6.3, adresse VPN variable) : noeud Scaleway relie
+    par VPN, porte VictoriaLogs, le routeur LLM, digestron et les runners
+    GitHub (arc-runners). Mac mini (192.168.0.156) : Ollama. MacBook Pro
+    (192.168.0.110) : llama-server qwen4. Passerelle UniFi : 192.168.0.1.
     Les erreurs de logs sont deja regroupees par modele de ligne ; les flux
     "silencieux" sont des services qui loggaient et se sont tus.
 
@@ -51,7 +53,7 @@ sources:
       max_groups: 30
       max_chars: 6000
       # Alloy never ships these; the fence keeps it that way on our side.
-      exclude_namespaces: [finances, budget, couple, vaultwarden]
+      exclude_namespaces: [finances, budget, couple, elasticsearch, vaultwarden]
       probes:
         # 10.42.0.243: Uptime Kuma, polls every ingress. 10.42.0.65 asks for
         # "/" on every host once a minute (403/404 on the protected ones,
@@ -87,7 +89,9 @@ sources:
   - name: prom
     type: prometheus
     settings:
-      url: http://prometheus.prometheus.svc.cluster.local:9090
+      # seul Prometheus du homelab (ns llm-router) : routeur LiteLLM, llama-server,
+      # Ollama, exporters des Macs
+      url: http://llm-router-prometheus.llm-router.svc.cluster.local:9090
       queries:
         - name: "cibles supervisées en panne dans l'heure"
           query: "group by (job, namespace, instance) (count_over_time((up == 0)[1h:1m]) >= 10)"
@@ -108,13 +112,15 @@ llm:
     model: qwen4
     max_tokens: 2048
     temperature: 0.2
+    # Qwen 4 thinks by default and spent the whole budget on reasoning
+    # (finish_reason=length, first prod run 2026-12-10). The groups are
+    # already selected and ranked in Go: no thinking needed.
+    extra:
+      chat_template_kwargs:
+        enable_thinking: false
 
-sinks:
-  - name: phone
-    type: homeassistant
-    settings:
-      url: http://home-assistant.home-assistant.svc.cluster.local:8123
-      token: ${HA_TOKEN}
-      service: mobile_app_iphone
-      link: https://digestron.lab.isklouder.com/
-      max_chars: 450
+# No push notification for now: the digest lives in the web UI
+# (https://digestron.lab.isklouder.com). Homelab alerts go to ntfy (decision
+# of the owner); a webhook sink to ntfy is the next step once a write-only
+# ntfy token for the topic exists.
+sinks: []
