@@ -137,3 +137,37 @@ func TestBodyTemplateCanReportSourceProblems(t *testing.T) {
 		t.Errorf("body = %q, want the incomplete run named", got)
 	}
 }
+
+func TestMinVerdictFilters(t *testing.T) {
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls++
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	s, err := New("ntfy", map[string]any{"url": srv.URL, "min_verdict": "critical"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range []digest.Severity{digest.SeverityInfo, digest.SeverityWarning} {
+		if err := s.Send(context.Background(), digest.Report{Verdict: v}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if calls != 0 {
+		t.Fatalf("below min_verdict: %d calls, want 0", calls)
+	}
+	if err := s.Send(context.Background(), digest.Report{Verdict: digest.SeverityCritical}); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 {
+		t.Fatalf("critical: %d calls, want 1", calls)
+	}
+}
+
+func TestMinVerdictRejectsUnknown(t *testing.T) {
+	if _, err := New("x", map[string]any{"url": "http://h", "min_verdict": "urgent"}); err == nil {
+		t.Fatal("want error for unknown min_verdict")
+	}
+}

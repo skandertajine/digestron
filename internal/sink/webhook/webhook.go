@@ -27,12 +27,16 @@ type Config struct {
 	Method  string                   `koanf:"method"`
 	Headers map[string]config.Secret `koanf:"headers"`
 	Body    string                   `koanf:"body"`
+	// MinVerdict drops runs below this verdict (info, warning, critical):
+	// "critical" makes a pager out of a chat or push topic. Empty sends all.
+	MinVerdict string `koanf:"min_verdict"`
 }
 
 type Sink struct {
 	name    string
 	cfg     Config
 	bodyTpl *template.Template
+	min     digest.Severity
 }
 
 // Funcs available in body templates; the data is the digest.Report.
@@ -64,16 +68,30 @@ func New(name string, settings map[string]any) (digest.Sink, error) {
 	default:
 		return nil, fmt.Errorf("unsupported method %q", cfg.Method)
 	}
+	var min digest.Severity
+	switch cfg.MinVerdict {
+	case "", "info":
+		min = digest.SeverityInfo
+	case "warning":
+		min = digest.SeverityWarning
+	case "critical":
+		min = digest.SeverityCritical
+	default:
+		return nil, fmt.Errorf("min_verdict %q: want info, warning or critical", cfg.MinVerdict)
+	}
 	tpl, err := template.New(name).Funcs(templateFuncs()).Parse(cfg.Body)
 	if err != nil {
 		return nil, fmt.Errorf("body template: %w", err)
 	}
-	return &Sink{name: name, cfg: cfg, bodyTpl: tpl}, nil
+	return &Sink{name: name, cfg: cfg, bodyTpl: tpl, min: min}, nil
 }
 
 func (s *Sink) Name() string { return s.name }
 
 func (s *Sink) Send(ctx context.Context, r digest.Report) error {
+	if r.Verdict < s.min {
+		return nil
+	}
 	var body strings.Builder
 	if err := s.bodyTpl.Execute(&body, r); err != nil {
 		return fmt.Errorf("body template: %w", err)
