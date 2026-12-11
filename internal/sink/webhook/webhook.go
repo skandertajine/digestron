@@ -36,7 +36,7 @@ type Sink struct {
 	name    string
 	cfg     Config
 	bodyTpl *template.Template
-	min     digest.Severity
+	floor   digest.Severity
 }
 
 // Funcs available in body templates; the data is the digest.Report.
@@ -68,14 +68,14 @@ func New(name string, settings map[string]any) (digest.Sink, error) {
 	default:
 		return nil, fmt.Errorf("unsupported method %q", cfg.Method)
 	}
-	var min digest.Severity
+	var floor digest.Severity
 	switch cfg.MinVerdict {
 	case "", "info":
-		min = digest.SeverityInfo
+		floor = digest.SeverityInfo
 	case "warning":
-		min = digest.SeverityWarning
+		floor = digest.SeverityWarning
 	case "critical":
-		min = digest.SeverityCritical
+		floor = digest.SeverityCritical
 	default:
 		return nil, fmt.Errorf("min_verdict %q: want info, warning or critical", cfg.MinVerdict)
 	}
@@ -83,13 +83,13 @@ func New(name string, settings map[string]any) (digest.Sink, error) {
 	if err != nil {
 		return nil, fmt.Errorf("body template: %w", err)
 	}
-	return &Sink{name: name, cfg: cfg, bodyTpl: tpl, min: min}, nil
+	return &Sink{name: name, cfg: cfg, bodyTpl: tpl, floor: floor}, nil
 }
 
 func (s *Sink) Name() string { return s.name }
 
 func (s *Sink) Send(ctx context.Context, r digest.Report) error {
-	if r.Verdict < s.min {
+	if r.Verdict < s.floor {
 		return nil
 	}
 	var body strings.Builder
