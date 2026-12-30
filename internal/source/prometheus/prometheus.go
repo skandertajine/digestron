@@ -88,10 +88,11 @@ func (s *Source) Collect(ctx context.Context, w digest.Window) ([]digest.Finding
 			warnings v1.Warnings
 			err      error
 		)
+		// infos are PromQL style hints: the result is complete, nothing to report
 		if q.Range {
-			value, warnings, err = s.api.QueryRange(ctx, q.Query, v1.Range{Start: w.From, End: w.To, Step: q.Step})
+			value, warnings, _, err = s.api.QueryRange(ctx, q.Query, v1.Range{Start: w.From, End: w.To, Step: q.Step})
 		} else {
-			value, warnings, err = s.api.Query(ctx, q.Query, w.To)
+			value, warnings, _, err = s.api.Query(ctx, q.Query, w.To)
 		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("query %q: %w", q.Name, err))
